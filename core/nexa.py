@@ -49,10 +49,14 @@ class Attention(nn.Module):
         if past is not None:
             k = torch.cat((past[0], k), dim=-2)
             v = torch.cat((past[1], v), dim=-2)
-        mask = None
-        if offset and t > 1:
-            mask = torch.arange(k.size(-2), device=x.device)[None,:] <= torch.arange(offset,offset+t,device=x.device)[:,None]
-        y = F.scaled_dot_product_attention(q,k.repeat_interleave(self.h//self.k,dim=1),v.repeat_interleave(self.h//self.k,dim=1),attn_mask=mask,is_causal=(offset==0 and t>1))
+        # Explicit causal mask for both prefill and cached chunks.
+        mask = torch.arange(k.size(-2), device=x.device)[None, :] <= torch.arange(offset, offset+t, device=x.device)[:, None]
+        keys = k.repeat_interleave(self.h//self.k, dim=1)
+        values = v.repeat_interleave(self.h//self.k, dim=1)
+        # Reference attention avoids backend-dependent SDPA masking on ARM.
+        scores = (q.float() @ keys.float().transpose(-2, -1)) * (self.d ** -0.5)
+        scores = scores.masked_fill(~mask, float("-inf"))
+        y = (scores.softmax(dim=-1) @ values.float()).to(q.dtype)
         return self.out(y.transpose(1,2).reshape(b,t,-1)), (k,v)
 
 class Block(nn.Module):
