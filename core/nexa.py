@@ -1,0 +1,103 @@
+"""Experimental Nexa core; legacy PadLM remains unchanged."""
+from dataclasses import dataclass
+import torch
+from torch import nn
+from torch.nn import functional as F
+
+@dataclass
+class NexaConfig:
+    vocab_size: int = 4096
+    context: int = 2048
+    dim: int = 256
+    layers: int = 4
+    heads: int = 8
+    kv_heads: int = 2
+    hidden: int = 704
+
+class RMSNorm(nn.Module):
+    def __init__(self, dim):
+        super().__init__()
+        self.weight = nn.Parameter(torch.ones(dim))
+
+    def forward(self, x):
+        y = x.float()
+        return (y * torch.rsqrt(y.square().mean(-1, keepdim=True) + 1e-5)).to(x.dtype) * self.weight
+
+def rope(x, offset):
+    d = x.size(-1)
+    inv = 10000 ** (-torch.arange(0, d, 2, device=x.device, dtype=torch.float32) / d)
+    phase = torch.arange(offset, offset + x.size(-2), device=x.device).float()[:, None] * inv
+    a, b = x[..., ::2], x[..., 1::2]
+    c, s = phase.cos().to(x.dtype), phase.sin().to(x.dtype)
+    return torch.stack((a*c-b*s, a*s+b*c), dim=-1).flatten(-2)
+
+class Attention(nn.Module):
+    def __init__(self, c):
+        super().__init__()
+        self.h, self.k, self.d = c.heads, c.kv_heads, c.dim // c.heads
+        self.q = nn.Linear(c.dim, self.h*self.d, bias=False)
+        self.kv = nn.Linear(c.dim, 2*self.k*self.d, bias=False)
+        self.out = nn.Linear(c.dim, c.dim, bias=False)
+
+    def forward(self, x, past=None):
+        b,t,_ = x.shape
+        offset = 0 if past is None else past[0].size(-2)
+        q = rope(self.q(x).view(b,t,self.h,self.d).transpose(1,2), offset)
+        k,v = self.kv(x).chunk(2, dim=-1)
+        k = rope(k.reshape(b,t,self.k,self.d).transpose(1,2), offset)
+        v = v.reshape(b,t,self.k,self.d).transpose(1,2)
+        if past is not None:
+            k = torch.cat((past[0], k), dim=-2)
+            v = torch.cat((past[1], v), dim=-2)
+        mask = None
+        if offset and t > 1:
+            mask = torch.arange(k.size(-2), device=x.device)[None,:] <= torch.arange(offset,offset+t,device=x.device)[:,None]
+        y = F.scaled_dot_product_attention(q,k.repeat_interleave(self.h//self.k,dim=1),v.repeat_interleave(self.h//self.k,dim=1),attn_mask=mask,is_causal=(offset==0 and t>1))
+        return self.out(y.transpose(1,2).reshape(b,t,-1)), (k,v)
+
+class Block(nn.Module):
+    def __init__(self,c):
+        super().__init__()
+        self.n1,self.n2 = RMSNorm(c.dim),RMSNorm(c.dim)
+        self.attn = Attention(c)
+        self.gate = nn.Linear(c.dim,c.hidden,bias=False)
+        self.up = nn.Linear(c.dim,c.hidden,bias=False)
+        self.down = nn.Linear(c.hidden,c.dim,bias=False)
+
+    def forward(self,x,past=None):
+        y,cache = self.attn(self.n1(x),past)
+        x = x+y
+        y = self.n2(x)
+        return x+self.down(F.silu(self.gate(y))*self.up(y)),cache
+
+class Nexa(nn.Module):
+    def __init__(self,c):
+        super().__init__()
+        if min(c.vocab_size,c.context,c.dim,c.layers,c.heads,c.kv_heads,c.hidden)<=0 or c.dim%c.heads or c.heads%c.kv_heads or (c.dim//c.heads)%2:
+            raise ValueError("Invalid Nexa configuration")
+        self.config = c
+        self.embed = nn.Embedding(c.vocab_size,c.dim)
+        self.blocks = nn.ModuleList(Block(c) for _ in range(c.layers))
+        self.norm = RMSNorm(c.dim)
+        self.apply(self._init)
+
+    @staticmethod
+    def _init(m):
+        if isinstance(m,(nn.Linear,nn.Embedding)):
+            nn.init.normal_(m.weight,std=0.02)
+
+    def forward(self,ids,targets=None,cache=None,use_cache=False):
+        if cache is not None and len(cache)!=len(self.blocks):
+            raise ValueError("Invalid cache length")
+        offset = 0 if cache is None else cache[0][0].size(-2)
+        if ids.size(1)==0 or offset+ids.size(1)>self.config.context:
+            raise ValueError("Invalid context length")
+        x = self.embed(ids)
+        new_cache = []
+        for i,block in enumerate(self.blocks):
+            x,kv = block(x,None if cache is None else cache[i])
+            if use_cache:
+                new_cache.append(kv)
+        logits = F.linear(self.norm(x),self.embed.weight)
+        loss = None if targets is None else F.cross_entropy(logits.reshape(-1,logits.size(-1)),targets.reshape(-1),ignore_index=-100)
+        return logits,loss,new_cache if use_cache else None
