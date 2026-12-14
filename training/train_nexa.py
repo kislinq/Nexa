@@ -10,7 +10,7 @@ import signal
 
 import torch
 from core.nexa import Nexa, NexaConfig
-from tokenizer.byte_bpe import ByteBPE
+from tokenizer.byte_bpe import ByteBPE, PIECES
 
 
 def digest(path):
@@ -21,18 +21,35 @@ def digest(path):
     return h.hexdigest()
 
 
+def file_tokens(path, tokenizer, chunk_chars=262144):
+    """Stream text without changing BPE piece boundaries across reads."""
+    tail = ""
+    with path.open(encoding="utf-8") as source:
+        while True:
+            chunk = source.read(chunk_chars)
+            if not chunk:
+                yield from tokenizer.encode_iter(tail)
+                break
+            text = tail + chunk
+            prev = None
+            for match in PIECES.finditer(text):
+                if prev is not None:
+                    yield from tokenizer.encode_iter(prev.group())
+                prev = match
+            tail = text[prev.start():] if prev is not None else text
+
+
 def token_data(path, tokenizer, tokenizer_hash, cache_dir):
     key = hashlib.sha256((digest(path)+tokenizer_hash+"nexa-int32-v1").encode()).hexdigest()
     dest = cache_dir / (key+".bin")
     if not dest.exists():
         cache_dir.mkdir(parents=True, exist_ok=True)
         tmp = dest.with_suffix(".tmp")
-        text = path.read_text(encoding="utf-8")
         with tmp.open("wb") as f:
             buf = array("i")
             if buf.itemsize != 4:
                 raise RuntimeError("Expected 32-bit native integers")
-            for token in tokenizer.encode_iter(text):
+            for token in file_tokens(path, tokenizer):
                 buf.append(token)
                 if len(buf) >= 65536:
                     buf.tofile(f)
