@@ -6,6 +6,7 @@ import hashlib
 import math
 from pathlib import Path
 import time
+import signal
 
 import torch
 from core.nexa import Nexa, NexaConfig
@@ -80,9 +81,13 @@ def main():
     p.add_argument("--device",default="cpu")
     p.add_argument("--seed",type=int,default=42)
     p.add_argument("--resume",action="store_true")
+    p.add_argument("--max-minutes",type=float,default=0,help="Pause after this many training minutes; 0 disables")
+    p.add_argument("--save-every",type=int,default=25,help="Save resumable checkpoint every N optimizer steps")
     a = p.parse_args()
     if min(a.steps,a.batch,a.length,a.accum,a.eval_every,a.eval_batches,a.threads) < 1 or a.warmup < 0 or a.lr <= 0 or a.length > a.context:
         p.error("Invalid training configuration")
+    if not math.isfinite(a.max_minutes) or a.max_minutes < 0 or a.save_every < 1:
+        p.error("Invalid session settings")
     a.out.mkdir(parents=True,exist_ok=True)
     latest = a.out/"latest.pt"
     if latest.exists() and not a.resume:
@@ -130,6 +135,14 @@ def main():
         model.train()
         return total/a.eval_batches
 
+    # Finish the current optimizer step before saving on Ctrl+C.
+    stopped = False
+    def request_stop(signum, frame):
+        nonlocal stopped
+        stopped = True
+    signal.signal(signal.SIGINT, request_stop)
+    signal.signal(signal.SIGTERM, request_stop)
+    deadline = time.monotonic() + 60*a.max_minutes if a.max_minutes else float("inf")
     model.train()
     for step in range(start,a.steps+1):
         t = time.perf_counter()
@@ -154,18 +167,25 @@ def main():
         if step == 1 or step%10 == 0 or step==a.steps:
             speed = a.batch*a.length*a.accum/max(time.perf_counter()-t,1e-9)
             print(f"Step {step}/{a.steps} | loss {running:.4f} | {speed:.1f} tok/s | lr {lr:.2e}",flush=True)
-        if step%a.eval_every == 0 or step == a.steps:
-            validation = evaluate()
-            if not math.isfinite(validation):
+        pause = stopped or time.monotonic() >= deadline
+        do_eval = step%a.eval_every == 0 or step == a.steps or pause
+        if do_eval or step%a.save_every == 0:
+            validation = evaluate() if do_eval else None
+            if validation is not None and not math.isfinite(validation):
                 raise RuntimeError("Non-finite validation loss")
-            improved = validation < best
-            best = min(best,validation)
+            improved = validation is not None and validation < best
+            if improved:
+                best = validation
             state = dict(format="nexa-base-v1",metadata=metadata,model=model.state_dict(),optimizer=optimizer.state_dict(),
                          step=step,best=best,val_loss=validation,rng=rng.get_state(),torch_rng=torch.get_rng_state())
             save(latest,state)
             if improved:
                 save(a.out/"best.pt",state)
-            print(f"Validation {validation:.4f}; best {best:.4f}",flush=True)
+            if validation is not None:
+                print(f"Validation {validation:.4f}; best {best:.4f}",flush=True)
+        if pause:
+            print(f"Paused at step {step}. Repeat with --resume and the same training settings.",flush=True)
+            break
 
 if __name__ == "__main__":
     main()
