@@ -1,0 +1,99 @@
+# Model weights
+*.pt
+*.pth
+*.bin
+*.safetensors
+*.gguf
+*.ckpt
+
+# Datasets
+data/
+datasets/
+
+# Training
+checkpoints/
+logs/
+runs/
+
+# Python
+__pycache__/
+*.pyc
+.venv/
+venv/
+
+# Secrets
+.env
+.env.*
+*.pem
+*.key
+
+# Cache
+.cache/
+
+# Nexa datasets
+/data/
+
+# Model checkpoints
+/checkpoints/
+*.pt
+*.pth
+*.gguf
+*.safetensors
+*.ckpt
+
+# Python cache
+__pycache__/
+*.pyc
+.venv/
+venv/
+
+# Tokenizer recovery artifacts
+/recovery_backup/
+/recovery_disassembly.txt
+/recovery_methods.txt
+
+# Logs and cache
+logs/
+runs/
+.cache/
+*.log
+
+# Credentials
+.env
+.env.*
+*.key
+*.pem
+
+# Nexa datasets
+/data/
+
+# Model checkpoints
+/checkpoints/
+*.pt
+*.pth
+*.gguf
+*.safetensors
+*.ckpt
+
+# Python cache
+__pycache__/
+*.pyc
+.venv/
+venv/
+
+# Tokenizer recovery artifacts
+/recovery_backup/
+/recovery_disassembly.txt
+/recovery_methods.txt
+
+# Logs and cache
+logs/
+runs/
+.cache/
+*.log
+
+# Credentials
+.env
+.env.*
+*.key
+*.pem
