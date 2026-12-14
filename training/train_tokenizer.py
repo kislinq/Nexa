@@ -3,6 +3,25 @@ import argparse
 from pathlib import Path
 from tokenizer.byte_bpe import ByteBPE
 
+def sample_corpus(path, budget, windows=64):
+    """Bounded, evenly distributed UTF-8 sample of the training file."""
+    size = path.stat().st_size
+    if size <= budget:
+        return path.read_text(encoding="utf-8")
+    n = min(windows, budget)
+    q, remainder = divmod(budget, n)
+    parts = []
+    with path.open("rb") as source:
+        for i in range(n):
+            cap = q + (i < remainder)
+            start = i * size // n
+            end = (i+1) * size // n
+            source.seek(start)
+            raw = source.read(min(end-start, cap*4))
+            # Ignore a partial UTF-8 character at a sampling boundary.
+            parts.append(raw.decode("utf-8", errors="ignore")[:cap])
+    return "\n".join(parts)
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--input", type=Path, default=Path("data/train.txt"))
@@ -13,8 +32,7 @@ def main():
     args = parser.parse_args()
     if args.sample_chars <= 0:
         parser.error("--sample-chars must be positive")
-    with args.input.open(encoding="utf-8") as source:
-        text = source.read(args.sample_chars)
+    text = sample_corpus(args.input, args.sample_chars)
     print(f"Training on {len(text):,} characters...", flush=True)
     tok = ByteBPE.fit(text, args.vocab_size, args.min_frequency)
     tok.save(args.output)
