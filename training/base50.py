@@ -75,12 +75,16 @@ def train(args):
            "--steps", str(args.steps), "--threads", str(args.threads),
            "--length", str(LENGTH), "--batch", str(BATCH), "--accum", str(ACCUM),
            "--warmup", str(min(100,max(1,args.steps//10))),
-           "--eval-every", str(min(100,args.steps)), "--lr", "0.0003"]
+           "--eval-every", str(min(100,args.steps)), "--lr", "0.0003",
+           "--max-minutes", str(args.max_minutes), "--save-every", str(args.save_every)]
     for key in ("context","dim","layers","heads","kv_heads","hidden"):
         cmd += ["--"+key.replace("_","-"), str(PROFILE[key])]
     if args.resume:
         cmd.append("--resume")
-    return subprocess.call(cmd,cwd=ROOT)
+    # Replace launcher so Ctrl+C reaches the trainer directly.
+    import os
+    os.chdir(ROOT)
+    os.execv(sys.executable, cmd)
 
 
 def main():
@@ -98,6 +102,8 @@ def main():
     t.add_argument("--tokenizer",type=Path,default=Path("checkpoints/base50/tokenizer.json"))
     t.add_argument("--out",type=Path,default=Path("checkpoints/base50"))
     t.add_argument("--resume",action="store_true")
+    t.add_argument("--max-minutes",type=float,default=0)
+    t.add_argument("--save-every",type=int,default=25)
     args = parser.parse_args()
     if min(args.steps,args.threads)<1:
         parser.error("Steps and threads must be positive")
