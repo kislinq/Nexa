@@ -1,6 +1,7 @@
 """Train Nexa's shared tokenizer on a bounded corpus sample."""
 import argparse
 from pathlib import Path
+import random
 from tokenizer.byte_bpe import ByteBPE
 
 def sample_corpus(path, budget, windows=64):
@@ -21,6 +22,25 @@ def sample_corpus(path, budget, windows=64):
             # Ignore a partial UTF-8 character at a sampling boundary.
             parts.append(raw.decode("utf-8", errors="ignore")[:cap])
     return "\n".join(parts)
+
+def sample_corpus(path, limit, seed=42):
+    """Select bounded UTF-8 windows spread across the entire corpus."""
+    size = path.stat().st_size
+    if size <= limit:
+        return path.read_text(encoding="utf-8")[:limit]
+    rng = random.Random(seed)
+    windows = min(128, max(1, limit // 4096))
+    width = max(1, limit * 2 // windows)
+    parts = []
+    with path.open("rb") as source:
+        for i in range(windows):
+            lo = size * i // windows
+            hi = size * (i + 1) // windows
+            source.seek(rng.randint(lo, max(lo, hi - width)))
+            raw = source.read(min(width, hi - source.tell()))
+            parts.append(raw.decode("utf-8", errors="ignore")[:max(1, limit // windows)])
+    return "\n".join(parts)[:limit]
+
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
