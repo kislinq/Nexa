@@ -52,6 +52,33 @@ def _attention(q, keys, values, offset, fast):
     return (scores.softmax(dim=-1) @ values.float()).to(q.dtype)
 
 
+@lru_cache(maxsize=1)
+def _future_mask(length, device):
+    return torch.ones((length, length), dtype=torch.bool, device=device).triu_(1)
+
+
+def _blocked_attention(q, keys, values):
+    """Exact causal attention for square prefill, without the SDPA backend."""
+    length = q.size(-2)
+    mask = _future_mask(length, q.device)
+    scale = q.size(-1) ** -0.5
+    parts = []
+    # Each query block only needs the prefix through its last row.
+    for start in range(0, length, 128):
+        end = min(start + 128, length)
+        scores = q[..., start:end, :].float() @ keys[..., :end, :].float().transpose(-2, -1)
+        scores.mul_(scale).masked_fill_(mask[start:end, :end], float("-inf"))
+        parts.append(scores.softmax(dim=-1) @ values[..., :end, :].float())
+    return torch.cat(parts, dim=-2).to(q.dtype)
+
+
+def enable_blocked_training(model):
+    for block in model.blocks:
+        block.attn.fast = False
+        block.attn.blocked = True
+    print("Fast mode: blocked attention + RoPE cache (no SDPA)", flush=True)
+
+
 class SDPACheckError(RuntimeError):
     """The optional attention backend could not pass its startup check."""
 
@@ -92,6 +119,7 @@ class Attention(nn.Module):
     def __init__(self, c):
         super().__init__()
         self.fast = False
+        self.blocked = False
         self.h, self.k, self.d = c.heads, c.kv_heads, c.dim // c.heads
         self.q = nn.Linear(c.dim, self.h*self.d, bias=False)
         self.kv = nn.Linear(c.dim, 2*self.k*self.d, bias=False)
@@ -101,16 +129,18 @@ class Attention(nn.Module):
         b,t,_ = x.shape
         offset = 0 if past is None else past[0].size(-2)
         fast = self.fast and past is None
-        q = rope(self.q(x).view(b,t,self.h,self.d).transpose(1,2), offset, fast)
+        blocked = self.blocked and past is None
+        q = rope(self.q(x).view(b,t,self.h,self.d).transpose(1,2), offset, fast or blocked)
         k,v = self.kv(x).chunk(2, dim=-1)
-        k = rope(k.reshape(b,t,self.k,self.d).transpose(1,2), offset, fast)
+        k = rope(k.reshape(b,t,self.k,self.d).transpose(1,2), offset, fast or blocked)
         v = v.reshape(b,t,self.k,self.d).transpose(1,2)
         if past is not None:
             k = torch.cat((past[0], k), dim=-2)
             v = torch.cat((past[1], v), dim=-2)
         keys = k.repeat_interleave(self.h//self.k, dim=1)
         values = v.repeat_interleave(self.h//self.k, dim=1)
-        y = _attention(q, keys, values, offset, fast)
+        y = (_blocked_attention(q, keys, values) if blocked else
+             _attention(q, keys, values, offset, fast))
         return self.out(y.transpose(1,2).reshape(b,t,-1)), (k,v)
 
 class Block(nn.Module):

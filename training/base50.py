@@ -23,7 +23,10 @@ def pilot(args):
     torch.set_num_threads(args.threads)
     torch.manual_seed(42)
     model = Nexa(NexaConfig(**PROFILE)).train()
-    if args.fast:
+    if args.blocked:
+        from core.nexa import enable_blocked_training
+        enable_blocked_training(model)
+    elif args.fast:
         from core.nexa import enable_fast_training
         enable_fast_training(model, LENGTH, BATCH)
     optimizer = torch.optim.AdamW(model.parameters(), lr=3e-4)
@@ -53,7 +56,7 @@ def pilot(args):
         print(f"Step {i+1}/{args.steps}: {tokens/elapsed:.1f} tok/s | {elapsed:.2f}s", flush=True)
     rate = tokens / statistics.median(times)
     rss = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss / (1024**2 if sys.platform == "darwin" else 1024)
-    report = dict(fast=args.fast, format="nexa-base50-pilot-v1", config=PROFILE, parameters=parameters,
+    report = dict(fast=args.fast, blocked=args.blocked, format="nexa-base50-pilot-v1", config=PROFILE, parameters=parameters,
                   threads=args.threads, batch=BATCH, length=LENGTH, accum=ACCUM,
                   step_seconds=times, train_tok_s=rate, peak_rss_mib=rss,
                   fp32_weights_mib=parameters*4/1024**2,
@@ -84,6 +87,8 @@ def train(args):
         cmd += ["--"+key.replace("_","-"), str(PROFILE[key])]
     if args.fast:
         cmd.append("--fast")
+    if args.blocked:
+        cmd.append("--blocked")
     if args.resume:
         cmd.append("--resume")
     # Replace launcher so Ctrl+C reaches the trainer directly.
@@ -112,7 +117,10 @@ def main():
     modes = p.add_mutually_exclusive_group()
     modes.add_argument("--fast", action="store_true", help="Checked SDPA and cached RoPE")
     modes.add_argument("--compare", action="store_true", help="Benchmark both modes in separate processes")
-    t.add_argument("--fast", action="store_true", help="Checked SDPA and cached RoPE")
+    train_modes = t.add_mutually_exclusive_group()
+    for group in (modes, train_modes):
+        group.add_argument("--blocked", action="store_true", help="Blockwise attention without SDPA")
+    train_modes.add_argument("--fast", action="store_true", help="Checked SDPA and cached RoPE")
     args = parser.parse_args()
     if min(args.steps,args.threads)<1:
         parser.error("Steps and threads must be positive")

@@ -20,7 +20,15 @@ HELP = """
   Если Fast быстрее, продолжить с проверкой SDPA:
     python -m training.base50 train --steps 5000 --threads 4 --resume --fast
 
-  Для возврата к обычному режиму убери --fast.
+  Если SDPA нестабилен, можно сразу включить блочное внимание:
+    python -m training.base50 train --steps 5000 --threads 4 --resume --blocked
+
+  Проверить скорость блочного режима без изменения весов:
+    python -m training.base50 pilot --threads 4 --steps 3 --blocked
+
+  При сбое нормы градиентов повторяем шаг: SDPA → blocked → reference.
+  avg — скорость за интервал с учётом повторов и пауз между выводами.
+  Для обычного режима убери --fast или --blocked.
 
   Продолжить на 10 минут, затем сохранить и остановить:
     python -m training.base50 train --steps 5000 --threads 4 --resume --max-minutes 10

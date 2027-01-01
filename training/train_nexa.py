@@ -100,7 +100,9 @@ def main():
     p.add_argument("--resume",action="store_true")
     p.add_argument("--max-minutes",type=float,default=0,help="Pause after this many training minutes; 0 disables")
     p.add_argument("--save-every",type=int,default=25,help="Save resumable checkpoint every N optimizer steps")
-    p.add_argument("--fast", action="store_true", help="Checked causal SDPA and cached RoPE")
+    modes = p.add_mutually_exclusive_group()
+    modes.add_argument("--blocked", action="store_true", help="Blockwise attention without SDPA")
+    modes.add_argument("--fast", action="store_true", help="Checked causal SDPA and cached RoPE")
     a = p.parse_args()
     if min(a.steps,a.batch,a.length,a.accum,a.eval_every,a.eval_batches,a.threads) < 1 or a.warmup < 0 or a.lr <= 0 or a.length > a.context:
         p.error("Invalid training configuration")
@@ -124,13 +126,17 @@ def main():
         p.error("Each dataset must contain more tokens than --length")
     config = NexaConfig(vocab_size=tok.vocab_size,context=a.context,dim=a.dim,layers=a.layers,heads=a.heads,kv_heads=a.kv_heads,hidden=a.hidden)
     model = Nexa(config).to(device)
-    if a.fast:
+    from core.nexa import enable_blocked_training
+    if a.blocked:
+        enable_blocked_training(model)
+    elif a.fast:
         from core.nexa import SDPACheckError, enable_fast_training
         try:
             enable_fast_training(model, a.length, a.batch)
         except SDPACheckError as exc:
             # No block switches to SDPA until every check has passed.
-            print(f"Fast mode disabled: {exc}. Continuing with reference attention.", flush=True)
+            print(f"SDPA disabled: {exc}", flush=True)
+            enable_blocked_training(model)
     optimizer = torch.optim.AdamW(model.parameters(),lr=a.lr)
     rng = torch.Generator().manual_seed(a.seed)
     metadata = dict(config=asdict(config),tokenizer_hash=tok_hash,train_key=train_key,val_key=val_key,
@@ -170,6 +176,8 @@ def main():
     signal.signal(signal.SIGTERM, request_stop)
     deadline = time.monotonic() + 60*a.max_minutes if a.max_minutes else float("inf")
     model.train()
+    window_start = time.perf_counter()
+    window_steps = 0
     for step in range(start,a.steps+1):
         t = time.perf_counter()
         if a.warmup and step <= a.warmup:
@@ -179,7 +187,7 @@ def main():
             lr = a.lr*(0.1+0.9*0.5*(1+math.cos(math.pi*progress)))
         for group in optimizer.param_groups:
             group["lr"] = lr
-        fast_active = model.blocks[0].attn.fast
+        fast_active = model.blocks[0].attn.fast or model.blocks[0].attn.blocked
         if fast_active:
             batch_state = rng.get_state()
             cpu_state = torch.get_rng_state()
@@ -208,17 +216,26 @@ def main():
                 raise RuntimeError(f"Step {step}: {problem} in reference mode. "
                                    "No optimizer update or checkpoint write for this step.")
             # Replay every microbatch before touching AdamW. Nexa has no dropout.
-            for block in model.blocks:
-                block.attn.fast = False
-            fast_active = False
+            if model.blocks[0].attn.fast:
+                enable_blocked_training(model)
+                backend = "blocked"
+            else:
+                for block in model.blocks:
+                    block.attn.blocked = False
+                fast_active = False
+                backend = "reference"
             rng.set_state(batch_state)
             torch.set_rng_state(cpu_state)
-            print(f"Step {step}: {problem}. Fast disabled for this run. "
-                  "Retrying the same batches with reference attention.", flush=True)
+            print(f"Step {step}: {problem}. Retrying the same batches with {backend} attention.", flush=True)
         optimizer.step()
-        if step == 1 or step%10 == 0 or step==a.steps:
+        window_steps += 1
+        if step == 1 or step%10 == 0 or step==a.steps or stopped or time.monotonic() >= deadline:
+            now = time.perf_counter()
+            avg = window_steps*a.batch*a.length*a.accum/max(now-window_start,1e-9)
+            backend = "sdpa" if model.blocks[0].attn.fast else "blocked" if model.blocks[0].attn.blocked else "reference"
             speed = a.batch*a.length*a.accum/max(time.perf_counter()-t,1e-9)
-            print(f"Step {step}/{a.steps} | loss {running:.4f} | {speed:.1f} tok/s | lr {lr:.2e}",flush=True)
+            print(f"Step {step}/{a.steps} | loss {running:.4f} | {speed:.1f} tok/s | lr {lr:.2e} | {backend} | avg {avg:.1f} tok/s ({window_steps} steps)",flush=True)
+            window_start, window_steps = now, 0
         pause = stopped or time.monotonic() >= deadline
         do_eval = step%a.eval_every == 0 or step == a.steps or pause
         if do_eval or step%a.save_every == 0:
