@@ -52,10 +52,14 @@ def _attention(q, keys, values, offset, fast):
     return (scores.softmax(dim=-1) @ values.float()).to(q.dtype)
 
 
+class SDPACheckError(RuntimeError):
+    """The optional attention backend could not pass its startup check."""
+
+
 def enable_fast_training(model, length, batch=1):
     """Check the device's causal SDPA forward and backward before opting in."""
     if not hasattr(F, "scaled_dot_product_attention"):
-        raise RuntimeError("SDPA unavailable. Run without --fast.")
+        raise SDPACheckError("SDPA unavailable")
     c = model.config
     shape = (batch, c.heads, length, c.dim // c.heads)
     device = model.embed.weight.device
@@ -65,12 +69,20 @@ def enable_fast_training(model, length, batch=1):
     def check(fast):
         out = _attention(*inputs, 0, fast)
         return (out.detach(), *torch.autograd.grad(out, inputs, grad))
+    reference = check(False)
     try:
-        for ref, actual in zip(check(False), check(True)):
-            if not torch.allclose(ref, actual, rtol=2e-4, atol=2e-5):
-                raise ValueError("causal output or gradient mismatch")
-    except (RuntimeError, ValueError) as exc:
-        raise RuntimeError(f"SDPA check failed: {exc}. Run without --fast.") from exc
+        candidate = check(True)
+    except RuntimeError as exc:
+        raise SDPACheckError(f"SDPA execution failed: {exc}") from exc
+    for name, ref, actual in zip(("output", "dQ", "dK", "dV"), reference, candidate):
+        if not torch.isfinite(ref).all():
+            raise RuntimeError(f"Non-finite reference attention {name}")
+        close = torch.isclose(ref, actual, rtol=2e-4, atol=2e-5)
+        if not close.all():
+            difference = (actual - ref).abs().max().item()
+            raise SDPACheckError(
+                f"SDPA {name} mismatch: {(~close).sum().item()}/{close.numel()} "
+                f"values, max_abs_error={difference:.6g}")
     for block in model.blocks:
         block.attn.fast = True
     print("Fast mode: causal SDPA forward/backward OK, RoPE cache enabled", flush=True)

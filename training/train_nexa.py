@@ -125,8 +125,12 @@ def main():
     config = NexaConfig(vocab_size=tok.vocab_size,context=a.context,dim=a.dim,layers=a.layers,heads=a.heads,kv_heads=a.kv_heads,hidden=a.hidden)
     model = Nexa(config).to(device)
     if a.fast:
-        from core.nexa import enable_fast_training
-        enable_fast_training(model, a.length, a.batch)
+        from core.nexa import SDPACheckError, enable_fast_training
+        try:
+            enable_fast_training(model, a.length, a.batch)
+        except SDPACheckError as exc:
+            # No block switches to SDPA until every check has passed.
+            print(f"Fast mode disabled: {exc}. Continuing with reference attention.", flush=True)
     optimizer = torch.optim.AdamW(model.parameters(),lr=a.lr)
     rng = torch.Generator().manual_seed(a.seed)
     metadata = dict(config=asdict(config),tokenizer_hash=tok_hash,train_key=train_key,val_key=val_key,
