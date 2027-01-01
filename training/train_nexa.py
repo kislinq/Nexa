@@ -100,6 +100,7 @@ def main():
     p.add_argument("--resume",action="store_true")
     p.add_argument("--max-minutes",type=float,default=0,help="Pause after this many training minutes; 0 disables")
     p.add_argument("--save-every",type=int,default=25,help="Save resumable checkpoint every N optimizer steps")
+    p.add_argument("--fast", action="store_true", help="Checked causal SDPA and cached RoPE")
     a = p.parse_args()
     if min(a.steps,a.batch,a.length,a.accum,a.eval_every,a.eval_batches,a.threads) < 1 or a.warmup < 0 or a.lr <= 0 or a.length > a.context:
         p.error("Invalid training configuration")
@@ -123,6 +124,9 @@ def main():
         p.error("Each dataset must contain more tokens than --length")
     config = NexaConfig(vocab_size=tok.vocab_size,context=a.context,dim=a.dim,layers=a.layers,heads=a.heads,kv_heads=a.kv_heads,hidden=a.hidden)
     model = Nexa(config).to(device)
+    if a.fast:
+        from core.nexa import enable_fast_training
+        enable_fast_training(model, a.length, a.batch)
     optimizer = torch.optim.AdamW(model.parameters(),lr=a.lr)
     rng = torch.Generator().manual_seed(a.seed)
     metadata = dict(config=asdict(config),tokenizer_hash=tok_hash,train_key=train_key,val_key=val_key,
@@ -138,6 +142,7 @@ def main():
         rng.set_state(state["rng"])
         torch.set_rng_state(state["torch_rng"])
         start,best = state["step"]+1,state["best"]
+        del state  # Release the extra copy of model weights after resume.
     print(f"Parameters: {sum(p.numel() for p in model.parameters()):,}; train tokens: {len(train):,}; val tokens: {len(val):,}",flush=True)
 
     @torch.no_grad()

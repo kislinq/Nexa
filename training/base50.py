@@ -23,6 +23,9 @@ def pilot(args):
     torch.set_num_threads(args.threads)
     torch.manual_seed(42)
     model = Nexa(NexaConfig(**PROFILE)).train()
+    if args.fast:
+        from core.nexa import enable_fast_training
+        enable_fast_training(model, LENGTH, BATCH)
     optimizer = torch.optim.AdamW(model.parameters(), lr=3e-4)
     parameters = sum(p.numel() for p in model.parameters())
     print(f"Base 50M | parameters: {parameters:,} | threads: {args.threads}", flush=True)
@@ -50,7 +53,7 @@ def pilot(args):
         print(f"Step {i+1}/{args.steps}: {tokens/elapsed:.1f} tok/s | {elapsed:.2f}s", flush=True)
     rate = tokens / statistics.median(times)
     rss = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss / (1024**2 if sys.platform == "darwin" else 1024)
-    report = dict(format="nexa-base50-pilot-v1", config=PROFILE, parameters=parameters,
+    report = dict(fast=args.fast, format="nexa-base50-pilot-v1", config=PROFILE, parameters=parameters,
                   threads=args.threads, batch=BATCH, length=LENGTH, accum=ACCUM,
                   step_seconds=times, train_tok_s=rate, peak_rss_mib=rss,
                   fp32_weights_mib=parameters*4/1024**2,
@@ -79,6 +82,8 @@ def train(args):
            "--max-minutes", str(args.max_minutes), "--save-every", str(args.save_every)]
     for key in ("context","dim","layers","heads","kv_heads","hidden"):
         cmd += ["--"+key.replace("_","-"), str(PROFILE[key])]
+    if args.fast:
+        cmd.append("--fast")
     if args.resume:
         cmd.append("--resume")
     # Replace launcher so Ctrl+C reaches the trainer directly.
@@ -104,11 +109,30 @@ def main():
     t.add_argument("--resume",action="store_true")
     t.add_argument("--max-minutes",type=float,default=0)
     t.add_argument("--save-every",type=int,default=25)
+    modes = p.add_mutually_exclusive_group()
+    modes.add_argument("--fast", action="store_true", help="Checked SDPA and cached RoPE")
+    modes.add_argument("--compare", action="store_true", help="Benchmark both modes in separate processes")
+    t.add_argument("--fast", action="store_true", help="Checked SDPA and cached RoPE")
     args = parser.parse_args()
     if min(args.steps,args.threads)<1:
         parser.error("Steps and threads must be positive")
     if args.mode=="pilot":
-        pilot(args)
+        if args.compare:
+            rates = []
+            for name in ("reference", "fast"):
+                path = args.report.with_name(f"{args.report.stem}_{name}.json")
+                cmd = [sys.executable, "-m", "training.base50", "pilot",
+                       "--threads", str(args.threads), "--steps", str(args.steps),
+                       "--report", str(path)]
+                if name == "fast":
+                    cmd.append("--fast")
+                print(f"Benchmark: {name}", flush=True)
+                subprocess.run(cmd, check=True)
+                rates.append(json.loads(path.read_text(encoding="utf-8"))["train_tok_s"])
+            print(f"Reference: {rates[0]:.1f} tok/s | Fast: {rates[1]:.1f} tok/s "
+                  f"| Ratio: {rates[1]/rates[0]:.2f}x")
+        else:
+            pilot(args)
     else:
         sys.exit(train(args))
 

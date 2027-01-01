@@ -14,6 +14,14 @@ HELP = """
   Продолжить обучение с последнего сохранения:
     python -m training.base50 train --steps 5000 --threads 4 --resume
 
+  Сравнить обычный и быстрый режимы без записи весов:
+    python -m training.base50 pilot --threads 4 --compare
+
+  Если Fast быстрее, продолжить с проверкой SDPA:
+    python -m training.base50 train --steps 5000 --threads 4 --resume --fast
+
+  Для возврата к обычному режиму убери --fast.
+
   Продолжить на 10 минут, затем сохранить и остановить:
     python -m training.base50 train --steps 5000 --threads 4 --resume --max-minutes 10
 

@@ -1,5 +1,6 @@
 """Experimental Nexa core; legacy PadLM remains unchanged."""
 from dataclasses import dataclass
+from functools import lru_cache
 import torch
 from torch import nn
 from torch.nn import functional as F
@@ -23,17 +24,62 @@ class RMSNorm(nn.Module):
         y = x.float()
         return (y * torch.rsqrt(y.square().mean(-1, keepdim=True) + 1e-5)).to(x.dtype) * self.weight
 
-def rope(x, offset):
-    d = x.size(-1)
-    inv = 10000 ** (-torch.arange(0, d, 2, device=x.device, dtype=torch.float32) / d)
-    phase = torch.arange(offset, offset + x.size(-2), device=x.device).float()[:, None] * inv
+def _angles(d, length, offset, device, dtype):
+    inv = 10000 ** (-torch.arange(0, d, 2, device=device, dtype=torch.float32) / d)
+    phase = torch.arange(offset, offset + length, device=device).float()[:, None] * inv
+    return phase.cos().to(dtype), phase.sin().to(dtype)
+
+
+# One fixed training shape, shared by Q/K across blocks. Never cache activations.
+_cached_angles = lru_cache(maxsize=1)(_angles)
+
+
+def rope(x, offset, fast=False):
+    angles = _cached_angles if fast else _angles
+    c, s = angles(x.size(-1), x.size(-2), offset, x.device, x.dtype)
     a, b = x[..., ::2], x[..., 1::2]
-    c, s = phase.cos().to(x.dtype), phase.sin().to(x.dtype)
     return torch.stack((a*c-b*s, a*s+b*c), dim=-1).flatten(-2)
+
+
+def _attention(q, keys, values, offset, fast):
+    if fast:
+        return F.scaled_dot_product_attention(q, keys, values, is_causal=True)
+    # Cached decoding needs the offset-aware mask.
+    mask = torch.arange(keys.size(-2), device=q.device)[None, :] <= torch.arange(
+        offset, offset + q.size(-2), device=q.device)[:, None]
+    scores = (q.float() @ keys.float().transpose(-2, -1)) * (q.size(-1) ** -0.5)
+    scores = scores.masked_fill(~mask, float("-inf"))
+    return (scores.softmax(dim=-1) @ values.float()).to(q.dtype)
+
+
+def enable_fast_training(model, length, batch=1):
+    """Check the device's causal SDPA forward and backward before opting in."""
+    if not hasattr(F, "scaled_dot_product_attention"):
+        raise RuntimeError("SDPA unavailable. Run without --fast.")
+    c = model.config
+    shape = (batch, c.heads, length, c.dim // c.heads)
+    device = model.embed.weight.device
+    gen = torch.Generator().manual_seed(17)
+    q, k, v, grad = [torch.randn(shape, generator=gen).to(device) for _ in range(4)]
+    inputs = [x.requires_grad_() for x in (q, k, v)]
+    def check(fast):
+        out = _attention(*inputs, 0, fast)
+        return (out.detach(), *torch.autograd.grad(out, inputs, grad))
+    try:
+        for ref, actual in zip(check(False), check(True)):
+            if not torch.allclose(ref, actual, rtol=2e-4, atol=2e-5):
+                raise ValueError("causal output or gradient mismatch")
+    except (RuntimeError, ValueError) as exc:
+        raise RuntimeError(f"SDPA check failed: {exc}. Run without --fast.") from exc
+    for block in model.blocks:
+        block.attn.fast = True
+    print("Fast mode: causal SDPA forward/backward OK, RoPE cache enabled", flush=True)
+
 
 class Attention(nn.Module):
     def __init__(self, c):
         super().__init__()
+        self.fast = False
         self.h, self.k, self.d = c.heads, c.kv_heads, c.dim // c.heads
         self.q = nn.Linear(c.dim, self.h*self.d, bias=False)
         self.kv = nn.Linear(c.dim, 2*self.k*self.d, bias=False)
@@ -42,21 +88,17 @@ class Attention(nn.Module):
     def forward(self, x, past=None):
         b,t,_ = x.shape
         offset = 0 if past is None else past[0].size(-2)
-        q = rope(self.q(x).view(b,t,self.h,self.d).transpose(1,2), offset)
+        fast = self.fast and past is None
+        q = rope(self.q(x).view(b,t,self.h,self.d).transpose(1,2), offset, fast)
         k,v = self.kv(x).chunk(2, dim=-1)
-        k = rope(k.reshape(b,t,self.k,self.d).transpose(1,2), offset)
+        k = rope(k.reshape(b,t,self.k,self.d).transpose(1,2), offset, fast)
         v = v.reshape(b,t,self.k,self.d).transpose(1,2)
         if past is not None:
             k = torch.cat((past[0], k), dim=-2)
             v = torch.cat((past[1], v), dim=-2)
-        # Explicit causal mask for both prefill and cached chunks.
-        mask = torch.arange(k.size(-2), device=x.device)[None, :] <= torch.arange(offset, offset+t, device=x.device)[:, None]
         keys = k.repeat_interleave(self.h//self.k, dim=1)
         values = v.repeat_interleave(self.h//self.k, dim=1)
-        # Reference attention avoids backend-dependent SDPA masking on ARM.
-        scores = (q.float() @ keys.float().transpose(-2, -1)) * (self.d ** -0.5)
-        scores = scores.masked_fill(~mask, float("-inf"))
-        y = (scores.softmax(dim=-1) @ values.float()).to(q.dtype)
+        y = _attention(q, keys, values, offset, fast)
         return self.out(y.transpose(1,2).reshape(b,t,-1)), (k,v)
 
 class Block(nn.Module):
