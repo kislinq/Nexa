@@ -1,4 +1,4 @@
-"""Nexa Base 50M: pilot on random data or launch real pretraining."""
+"""Nivalis Base 50M: pilot on random data or launch real pretraining."""
 import argparse
 import json
 from pathlib import Path
@@ -31,7 +31,7 @@ def pilot(args):
         enable_fast_training(model, LENGTH, BATCH)
     optimizer = torch.optim.AdamW(model.parameters(), lr=3e-4)
     parameters = sum(p.numel() for p in model.parameters())
-    print(f"Base 50M | parameters: {parameters:,} | threads: {args.threads}", flush=True)
+    print(f"Nivalis Base 50M | parameters: {parameters:,} | threads: {args.threads}", flush=True)
 
     def step():
         optimizer.zero_grad(set_to_none=True)

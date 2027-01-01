@@ -1,4 +1,4 @@
-"""Experimental Nexa core; legacy PadLM remains unchanged."""
+"""Experimental Nivalis core; legacy PadLM remains unchanged."""
 from dataclasses import dataclass
 from functools import lru_cache
 import torch
@@ -162,7 +162,7 @@ class Nexa(nn.Module):
     def __init__(self,c):
         super().__init__()
         if min(c.vocab_size,c.context,c.dim,c.layers,c.heads,c.kv_heads,c.hidden)<=0 or c.dim%c.heads or c.heads%c.kv_heads or (c.dim//c.heads)%2:
-            raise ValueError("Invalid Nexa configuration")
+            raise ValueError("Invalid Nivalis configuration")
         self.config = c
         self.embed = nn.Embedding(c.vocab_size,c.dim)
         self.blocks = nn.ModuleList(Block(c) for _ in range(c.layers))

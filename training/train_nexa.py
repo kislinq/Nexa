@@ -1,4 +1,4 @@
-"""Nexa 1.0 base pretraining. Run from repository root with -m."""
+"""Nivalis 1.0 base pretraining. Run from repository root with -m."""
 import argparse
 from array import array
 from dataclasses import asdict
@@ -153,7 +153,7 @@ def main():
         torch.set_rng_state(state["torch_rng"])
         start,best = state["step"]+1,state["best"]
         del state  # Release the extra copy of model weights after resume.
-    print(f"Parameters: {sum(p.numel() for p in model.parameters()):,}; train tokens: {len(train):,}; val tokens: {len(val):,}",flush=True)
+    print(f"Nivalis 1.0 Base | Parameters: {sum(p.numel() for p in model.parameters()):,}; train tokens: {len(train):,}; val tokens: {len(val):,}",flush=True)
 
     @torch.no_grad()
     def evaluate():
@@ -215,7 +215,7 @@ def main():
             if not fast_active:
                 raise RuntimeError(f"Step {step}: {problem} in reference mode. "
                                    "No optimizer update or checkpoint write for this step.")
-            # Replay every microbatch before touching AdamW. Nexa has no dropout.
+            # Replay every microbatch before touching AdamW. Nivalis has no dropout.
             if model.blocks[0].attn.fast:
                 enable_blocked_training(model)
                 backend = "blocked"

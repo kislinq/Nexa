@@ -1,4 +1,4 @@
-"""Interactive Nexa 1.0 Base text-completion interface."""
+"""Interactive Nivalis 1.0 Base text-completion interface."""
 import argparse
 import hashlib
 import math
@@ -32,12 +32,12 @@ def main():
         parser.error("Invalid generation settings")
 
     print("=" * 40)
-    print("              Nexa 1.0")
-    print("               Base")
+    print("N I V A L I S".center(40))
+    print("1.0 Base".center(40))
     print("=" * 40)
     checkpoint = args.checkpoint or find_checkpoint()
     if checkpoint is None:
-        print("Status: architecture ready; no trained Nexa 1.0 checkpoint found.")
+        print("Status: architecture ready; no trained Nivalis 1.0 checkpoint found.")
         print("Expected checkpoints/base50/best.pt or checkpoints/nexa1/best.pt")
         print("Prepare the corpus and train the tokenizer and model first.")
         print("No legacy weights or random model will be loaded.")
@@ -61,7 +61,7 @@ def main():
     try:
         state = torch.load(checkpoint, map_location="cpu", weights_only=True)
         if state.get("format") != "nexa-base-v1":
-            raise ValueError("Not a Nexa 1.0 Base checkpoint")
+            raise ValueError("Not a Nivalis 1.0 Base checkpoint")
         metadata = state["metadata"]
         if hashlib.sha256(tokenizer.read_bytes()).hexdigest() != metadata["tokenizer_hash"]:
             raise ValueError("Tokenizer does not match checkpoint")
@@ -87,7 +87,7 @@ def main():
     print("Commands: /exit, /settings")
     while True:
         try:
-            prompt = input("\nPrompt: ")
+            prompt = input("\nYou: ")
             if prompt.strip() == "/exit":
                 break
             if prompt.strip() == "/settings":
@@ -95,7 +95,7 @@ def main():
                 continue
             if not prompt.strip():
                 continue
-            print("Nexa: ", end="", flush=True)
+            print("Niva: ", end="", flush=True)
             print(generate(model, tok, prompt, args.tokens, args.temperature, args.top_k, args.device))
         except (KeyboardInterrupt, EOFError):
             print("\nExiting.")

@@ -1,4 +1,4 @@
-"""Generate text with a trained Nexa Base checkpoint."""
+"""Generate text with a trained Nivalis Base checkpoint."""
 import argparse
 import hashlib
 from pathlib import Path
