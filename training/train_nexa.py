@@ -179,16 +179,42 @@ def main():
             lr = a.lr*(0.1+0.9*0.5*(1+math.cos(math.pi*progress)))
         for group in optimizer.param_groups:
             group["lr"] = lr
-        optimizer.zero_grad(set_to_none=True)
-        running = 0.0
-        for _ in range(a.accum):
-            x,y = batch(train,a.batch,a.length,rng,device)
-            _,loss,_ = model(x,y)
-            if not torch.isfinite(loss):
-                raise RuntimeError("Non-finite training loss")
-            (loss/a.accum).backward()
-            running += loss.item()/a.accum
-        torch.nn.utils.clip_grad_norm_(model.parameters(),1.0,error_if_nonfinite=True)
+        fast_active = model.blocks[0].attn.fast
+        if fast_active:
+            batch_state = rng.get_state()
+            cpu_state = torch.get_rng_state()
+        while True:
+            optimizer.zero_grad(set_to_none=True)
+            running = 0.0
+            problem = None
+            for _ in range(a.accum):
+                x,y = batch(train,a.batch,a.length,rng,device)
+                _,loss,_ = model(x,y)
+                if not torch.isfinite(loss):
+                    problem = "non-finite training loss"
+                    break
+                (loss/a.accum).backward()
+                running += loss.item()/a.accum
+            if problem is None:
+                try:
+                    torch.nn.utils.clip_grad_norm_(model.parameters(),1.0,error_if_nonfinite=True)
+                except RuntimeError as exc:
+                    if "non-finite" not in str(exc):
+                        raise
+                    problem = "non-finite gradient norm"
+            if problem is None:
+                break
+            if not fast_active:
+                raise RuntimeError(f"Step {step}: {problem} in reference mode. "
+                                   "No optimizer update or checkpoint write for this step.")
+            # Replay every microbatch before touching AdamW. Nexa has no dropout.
+            for block in model.blocks:
+                block.attn.fast = False
+            fast_active = False
+            rng.set_state(batch_state)
+            torch.set_rng_state(cpu_state)
+            print(f"Step {step}: {problem}. Fast disabled for this run. "
+                  "Retrying the same batches with reference attention.", flush=True)
         optimizer.step()
         if step == 1 or step%10 == 0 or step==a.steps:
             speed = a.batch*a.length*a.accum/max(time.perf_counter()-t,1e-9)
